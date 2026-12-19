@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: MIT
+# Weekly sync with KE0TSE's DM-32UV firmware (KE0TSE/radioworks, branch p25-tx-audio). When KE0TSE has new commits,
+# they are merged into a sync/ke0tse-<commit> branch off this one, the firmware is built from it (W2WFP DM-32UV), and a
+# pull request into this branch is opened for review. A merge that conflicts opens an issue instead.
+#
+# Scheduled workflows only run from the default branch: set this branch as the default (Settings > General).
+# Also needed once: Settings > Actions > General > Workflow permissions > "Allow GitHub Actions to create and approve
+# pull requests".
+name: Sync with KE0TSE
+
+on:
+  schedule:
+    - cron: "0 15 * * 1"   # Mondays, 08:00 in Denver (MST)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: sync-ke0tse
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: KE0TSE/radioworks
+  UPSTREAM_BRANCH: p25-tx-audio
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge KE0TSE's changes and open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git remote add ke0tse "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags ke0tse "$UPSTREAM_BRANCH"
+          new=$(git rev-parse FETCH_HEAD)
+          short=$(git rev-parse --short=7 "$new")
+          if git merge-base --is-ancestor "$new" HEAD; then
+            echo "Up to date with ${UPSTREAM_REPO}@${UPSTREAM_BRANCH} ($short)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          branch="sync/ke0tse-$short"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "$branch already exists: its pull request is waiting for review." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          log=$(git log --oneline --no-decorate "HEAD..$new")
+          git switch -c "$branch"
+          if ! git merge --no-edit -m "Merge ${UPSTREAM_REPO}@${UPSTREAM_BRANCH} ($short)" "$new"; then
+            files=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+            title="Sync with KE0TSE: merge conflict at $short"
+            if [ -z "$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[].number')" ]; then
+              printf 'Merging %s@%s (%s) into `%s` conflicts in:\n\n```\n%s\n```\n\nNew upstream commits:\n\n```\n%s\n```\n\nMerge by hand: `git fetch https://github.com/%s.git %s && git merge FETCH_HEAD`.\n' \
+                "$UPSTREAM_REPO" "$UPSTREAM_BRANCH" "$short" "$BASE" "$files" "$log" "$UPSTREAM_REPO" "$UPSTREAM_BRANCH" \
+                | gh issue create --title "$title" --body-file -
+            fi
+            echo "Merge conflict: opened an issue." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          git push origin "$branch"
+          # pushes made with this workflow's token start no other workflows: start the firmware build by hand
+          gh workflow run w2wfp-dm32.yml --ref "$branch"
+          printf 'Merges the new commits from %s@%s (%s). The firmware build for this branch runs under Actions > W2WFP DM-32UV.\n\n```\n%s\n```\n' \
+            "$UPSTREAM_REPO" "$UPSTREAM_BRANCH" "$short" "$log" \
+            | gh pr create --base "$BASE" --head "$branch" --title "Sync with KE0TSE ($short)" --body-file -
+          echo "Opened a pull request from $branch." >> "$GITHUB_STEP_SUMMARY"

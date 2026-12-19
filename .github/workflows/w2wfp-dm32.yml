@@ -13,7 +13,7 @@ name: W2WFP DM-32UV
 on:
   workflow_dispatch:
   push:
-    branches: [w2wfp, main, "feature/**"]
+    branches: [w2wfp, main, km7ijz, "feature/**", "sync/**"]
     tags: ["v*"]
 
 permissions:
