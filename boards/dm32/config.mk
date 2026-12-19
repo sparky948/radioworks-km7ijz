@@ -29,10 +29,10 @@ DM32_FB_BYTES := $(shell echo $$(( (240 - $(CONFIG_DISPLAY_INSET_LEFT) - $(CONFI
 	(320 - $(CONFIG_DISPLAY_INSET_TOP) - $(CONFIG_DISPLAY_INSET_BOTTOM)) )))
 MCU_DEFS += -DGFX_FB_BYTES=$(DM32_FB_BYTES)u
 # The owner's start screen image in place of the RadioWorks mark (boards/dm32/boot_image_data.h, tools/boot_image.py;
-# ui_screens.c draw_boot_image): the flat Mountain Man ComTech mark (tools/boot_art/mountain_mark.py) with the name drawn
-# in the radio's fonts:
-#   tools/boot_image.py tools/boot_art/mountain_mark_200x74.png --size 200x74 --flat --colors 4 \
-#       --title "MOUNTAIN MAN" --subtitle COMTECH --tag "TG 80918" > boards/dm32/boot_image_data.h
+# ui_screens.c draw_boot_image): KM7IJZ's mountain and signal mark (tools/boot_art/km7ijz_mark_200x96.png) with the
+# callsign and DMR ID drawn in the radio's fonts:
+#   tools/boot_image.py tools/boot_art/km7ijz_mark_200x96.png --size 200x96 --flat --colors 2 \
+#       --title KM7IJZ --subtitle "DMR ID 3229405" --accent 3A96F0 > boards/dm32/boot_image_data.h
 MCU_DEFS += -DBOOT_IMAGE=1
 # USRP voice over UDP: received audio alone is 352 B every 20 ms (about 17.6 KB/s before PPP, IP and UDP headers),
 # more than the programming cable's 115200 baud PPP link carries (about 11.5 KB/s each way)
