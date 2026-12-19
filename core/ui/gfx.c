@@ -270,6 +270,11 @@ static void trace(gfx_trace_kind_t kind, int x, int y, int w, int h, const char 
 	const int clip[4] = { clip_x0 - ox, clip_y0 - oy, clip_x1 - ox, clip_y1 - oy };
 	gfx_draw_trace(kind, x, y, w, h, clip, s);
 }
+
+void gfx_trace_overlay(int x, int y, int w, int h)
+{
+	trace(GFX_TRACE_OVERLAY, x, y, w, h, NULL);
+}
 #endif
 
 void gfx_fill(int x, int y, int w, int h, color_t c)

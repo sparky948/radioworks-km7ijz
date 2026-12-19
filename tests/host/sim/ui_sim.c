@@ -18,6 +18,7 @@
 //   reboot              power off and on: the screens start over, the settings stay
 //   receivers:2         a receiver per dual watch channel; rxa:/rxb:<src>,<dst>,g|p a call on A's / B's own,
 //                       rxaend / rxbend its end
+//   dualclassic         select the classic dual-watch display
 //   tune:a|b            dual watch: the receiver moves to channel A or B (a call there holds it)
 //   hop:a|b             the same just before the next key, with no UI pass between: the key reads the view as the
 //                       radio left it
@@ -234,6 +235,14 @@ void gfx_draw_trace(gfx_trace_kind_t kind, int x, int y, int w, int h, const int
 	// The part drawn: inside the clip rectangle
 	int x0 = x > clip[0] ? x : clip[0], y0 = y > clip[1] ? y : clip[1];
 	int x1 = x + w < clip[2] ? x + w : clip[2], y1 = y + h < clip[3] ? y + h : clip[3];
+	if (kind == GFX_TRACE_OVERLAY) {
+		if (x0 >= x1 || y0 >= y1)
+			return;
+		for (int i = 0; i < live_n; i++)
+			if (live[i].x0 < x1 && live[i].x1 > x0 && live[i].y0 < y1 && live[i].y1 > y0)
+				live[i--] = live[--live_n];
+		return;
+	}
 	if (kind == GFX_TRACE_FILL) {
 		if (w < 2 || h < 2 || w * h <= 6 || x0 >= x1 || y0 >= y1)
 			return;
@@ -4063,6 +4072,13 @@ static bool run_token(char *t, char *err, size_t len)
 		ui_apply_setting(UI_SET_W2_HOME, 1);
 		return true;
 	}
+#if CONFIG_DUAL_WATCH
+	if (strcmp(t, "dualclassic") == 0) {
+		if (!ui_st.dual.classic)
+			ui_dual_display_toggle(false);
+		return true;
+	}
+#endif
 #if CONFIG_W2_STYLES
 	if (strcmp(t, "style") == 0 && arg != NULL) {	// W2WFP: the display style (w2wfp.md 30): standard, tactical, modern
 		int v = strcmp(arg, "tactical") == 0 ? UI_W2_STYLE_TACTICAL : strcmp(arg, "modern") == 0 ?
