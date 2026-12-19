@@ -1886,8 +1886,12 @@ static const flow_t flows_k[] = {
 	{ "V knob: the option is in Settings > Key lock", "knob:50 ok 7 9", "down down", "focus=Knob_when_locked", 2, false },
 	{ "V knob: no option without a knob", "ok 7 9", "down down", "focus=Auto_lock", 2, false },
 	{ "V knob: on, locking holds nothing", "knob:50", "long:lockkey", "locked=1 volhold=0", 1, false },
-	{ "V knob: on, a turn while locked sets the level and shows the bar", "knob:50 long:lockkey wait:3000", "knob:75",
+	{ "V knob: on, a turn while locked sets the level", "knob:50 long:lockkey wait:3000", "knob:75",
+#if CONFIG_VOLUME_BAR
 	  "toast=none volhold=0 volbar=12", 0, false },
+#else
+	  "toast=none volhold=0 volbar=-1", 0, false },
+#endif
 	{ "V knob: off, locking holds the level", "knob:50 ok 7 9 down down ok long:back", "long:lockkey",
 	  "locked=1 volhold=1", 1, false },
 	{ "V knob: off, a turn while locked gives the unlock hint and no bar",
@@ -2235,6 +2239,47 @@ static void run_flow(const flow_t *f, const sim_geom_t *g, sim_map_t map, const 
 		fails++;
 	}
 }
+
+static void overlay_trace_checks(void)
+{
+	char found[SIM_LAYOUT_MAX][160];
+	sim_reset(sim_geom_find("160x128"), SIM_MAP_K);
+	gfx_clear(0);
+	gfx_text(ui_layout.small, 10, 10, "behind", 0xffff);
+	gfx_trace_overlay(0, 0, 100, 30);
+	gfx_fill(0, 0, 100, 30, 0);
+	gfx_text(ui_layout.small, 10, 10, "front", 0xffff);
+	if (sim_layout_issues(found, SIM_LAYOUT_MAX) != 0) {
+		printf("FAIL layout trace: covered text is still live\n");
+		fails++;
+	}
+	gfx_text(ui_layout.small, 10, 10, "overlap", 0xffff);
+	if (sim_layout_issues(found, SIM_LAYOUT_MAX) == 0) {
+		printf("FAIL layout trace: foreground overlap was missed\n");
+		fails++;
+	}
+}
+
+#if CONFIG_UI_COLOR && CONFIG_DUAL_WATCH
+static void pro_layout_checks(void)
+{
+	static const char *const scripts[] = {
+		"quick 7 ctx 3 5 ok wait:3000 pttdown",
+		"receivers:2 quick 7 ctx 3 5 ok wait:3000 ctx 1 wait:500 rxa:9991234,3100,g wait:1000 pttdown",
+	};
+	char err[300], found[SIM_LAYOUT_MAX][160];
+	for (size_t i = 0; i < sizeof scripts / sizeof scripts[0]; i++) {
+		sim_reset(sim_geom_find("320x240"), SIM_MAP_K);
+		if (!sim_run(scripts[i], err, sizeof err)) {
+			printf("FAIL Modern Pro transmit layout: %s\n", err);
+			fails++;
+		} else if (sim_layout_issues(found, SIM_LAYOUT_MAX) != 0) {
+			printf("FAIL Modern Pro transmit layout: %s\n", found[0]);
+			fails++;
+		}
+	}
+}
+#endif
 
 // ---- crawler ----
 
@@ -2816,11 +2861,26 @@ static void volume_bar_checks(void)
 		fails++;
 	}
 #if CONFIG_DUAL_WATCH
-	// In dual watch side A's knob shows both too
-	if (!vol_run(sim_geom_find("160x128"), "quick 7 ctx 3 5 ok wait:3000 knob:50 knobb:40 knob:75",
-		     "volbar=12 volbar_b=6 volbar_side=a", err, sizeof err)) {
-		printf("FAIL volume bar dual watch: %s\n", err);
-		fails++;
+	// Modern Pro keeps the panes whole and reserves the bottom for one or two bars, even with hints off.
+	static const char *const dual_volume[] = {
+		"quick 7 ctx 3 5 ok wait:3000 knob:50 knob:75",
+		"quick 7 ctx 3 5 ok wait:3000 knob:50 knobb:40 knob:75",
+		"hints:off quick 7 ctx 3 5 ok wait:3000 knob:50 knobb:40 knob:75",
+		"quick 7 ctx 3 5 ok wait:3000 tune:a rx:9991234,91,g knob:50 knobb:40 knob:75",
+	};
+	static const char *const dual_geoms[] = { "160x128", "240x320", "320x240" };
+	for (size_t g = 0; g < sizeof dual_geoms / sizeof dual_geoms[0]; g++) {
+		for (size_t i = 0; i < sizeof dual_volume / sizeof dual_volume[0]; i++) {
+			char found[SIM_LAYOUT_MAX][160];
+			if (!vol_run(sim_geom_find(dual_geoms[g]), dual_volume[i],
+				     "volbar=12 volbar_at=bottom", err, sizeof err)) {
+				printf("FAIL volume bar dual watch [%s]: %s\n", dual_geoms[g], err);
+				fails++;
+			} else if (sim_layout_issues(found, SIM_LAYOUT_MAX) != 0) {
+				printf("FAIL volume bar dual watch [%s]: %s\n", dual_geoms[g], found[0]);
+				fails++;
+			}
+		}
 	}
 #endif
 	// Property: random turns and pauses against a model of the rule
@@ -3166,6 +3226,10 @@ int main(void)
 		run_flow(&flows_ss[i], sim_geom_find("160x120i5"), SIM_MAP_K, "T AnyTone keypad");
 	sim_star_space(false);
 	printf("# %d flows run\n", flows_run);
+	overlay_trace_checks();
+#if CONFIG_UI_COLOR && CONFIG_DUAL_WATCH
+	pro_layout_checks();
+#endif
 	large_menu_checks();
 	about_checks();
 	call_screen_checks();

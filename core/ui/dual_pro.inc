@@ -225,8 +225,20 @@ static void __attribute__((noinline)) pro_card(const radio_view_t *v, const ui_s
 	bool big = h >= 280, mono = gfx_bpp() == 1;
 	int pad = big ? 12 : mono ? 1 : 5, x = pad + (big ? 11 : 4), width = w - 2 * x;
 	int height = big ? 218 : mono ? 62 : 106, y = (h - height) / 2;
+#if CONFIG_VOLUME_BAR
+	if (!mono && s->volbar >= 0) {
+		int bottom = RFOUNDRY_VOLUME_B && s->volbar_b >= 0 ? ui_volume_bars_y() : ui_layout.hint_y;
+		if (y + height > bottom)
+			y = bottom - height;
+		if (y < 0)
+			y = 0;
+	}
+#endif
 	color_t accent = mono ? 1 : tx ? PRO_TX : d->live ? PRO_RX : PRO_BLUE;
 	color_t ink = mono ? 1 : PRO_TEXT, paper = mono ? 0 : PRO_BG;
+#ifdef GFX_FIT_TRACE
+	gfx_trace_overlay(pad, y, w - 2 * pad, height);
+#endif
 	pro_box(pad, y, w - 2 * pad, height, big ? 7 : 2, accent, mono ? 0 : PRO_PANEL);
 	int head = big ? 25 : mono ? 9 : 13;
 	gfx_fill(pad + 2, y + 2, w - 2 * pad - 4, head, accent);
@@ -334,18 +346,33 @@ static bool pro_home(const radio_view_t *v, const ui_state_t *s)
 	}
 	gfx_clear(PRO_BG);
 	int top = big ? 23 : 13, gap = big ? 5 : 2;
+	if ((s->locked || s->unread || s->no_battery || s->battery_pct <= 15 || v->state == RS_TX) &&
+	    top < ui_layout.strip_h)
+		top = ui_layout.strip_h;
 	// The panes keep the full height whatever shows at the bottom: the key lock, talk back, a toast and a banner draw
 	// over the last heard list. Reserving room for them shrank the panes below their minimum, so Home went back to
 	// the classic layout every time one appeared.
 	bool banner = s->banner.kind != UI_BANNER_NONE;
 	bool status = s->toast || banner || (s->hints && (s->locked || d->back_to != UI_DUAL_NONE));
-	int ph = (h - top - (big ? 86 : 25) - 2 * gap) / 2;
+	int bottom = h - 1, pane_bottom = h - (big ? 86 : 25);
+#if CONFIG_VOLUME_BAR
+	if (s->volbar >= 0) {
+		bottom = RFOUNDRY_VOLUME_B && s->volbar_b >= 0 ? ui_volume_bars_y() : ui_layout.hint_y;
+		if (pane_bottom > bottom)
+			pane_bottom = bottom;
+	}
+#endif
+	int ph = (pane_bottom - top - 2 * gap) / 2;
 	if (ph < (big ? 90 : 28))
 		return false;
+#if CONFIG_VOLUME_BAR
+	if (s->volbar >= 0)
+		ui_hint_draws++;	// the bottom is reserved for the volume bar
+#endif
 	pro_strip(v, s, top - 1);
 	for (int i = 0; i < 2; i++)
 		pro_pane(s, i, top + i * (ph + gap), ph, show, tx && i == d->sel);
-	pro_history(s, top + 2 * (ph + gap), h - 1, show);
+	pro_history(s, top + 2 * (ph + gap), bottom, show);
 	if (show)
 		pro_card(v, s, tx);
 	if (status)

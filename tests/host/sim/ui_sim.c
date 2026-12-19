@@ -235,6 +235,14 @@ void gfx_draw_trace(gfx_trace_kind_t kind, int x, int y, int w, int h, const int
 	// The part drawn: inside the clip rectangle
 	int x0 = x > clip[0] ? x : clip[0], y0 = y > clip[1] ? y : clip[1];
 	int x1 = x + w < clip[2] ? x + w : clip[2], y1 = y + h < clip[3] ? y + h : clip[3];
+	if (kind == GFX_TRACE_OVERLAY) {
+		if (x0 >= x1 || y0 >= y1)
+			return;
+		for (int i = 0; i < live_n; i++)
+			if (live[i].x0 < x1 && live[i].x1 > x0 && live[i].y0 < y1 && live[i].y1 > y0)
+				live[i--] = live[--live_n];
+		return;
+	}
 	if (kind == GFX_TRACE_FILL) {
 		if (w < 2 || h < 2 || w * h <= 6 || x0 >= x1 || y0 >= y1)
 			return;
