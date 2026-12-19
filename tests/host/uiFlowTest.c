@@ -3045,10 +3045,10 @@ static const flow_t flows_nostd[] = {
 	{ "No Standard: a codeplug asking for Standard gets Tactical", W2_DARK "style:standard " W2_P25, "",
 	  "screen=home shows=PT", 0, false },
 	// OK steps the value: from Modern to Tactical (with Standard it went to Standard), and on round to Modern
-	{ "No Standard: Display style steps from Modern to Tactical", "theme:light style:modern " W2_P25, "ok 7 2 up up ok",
-	  "shows=Display_style shows=Tactical hides=Standard", 6, false },
-	{ "No Standard: ... and from Tactical back to Modern", "theme:light style:modern " W2_P25, "ok 7 2 up up ok ok",
-	  "shows=Display_style shows=Modern hides=Standard", 7, false },
+	{ "No Standard: Display style steps from Modern to Tactical", "theme:light style:modern " W2_P25, "ok 7 2 up up up up ok",
+	  "shows=Display_style shows=Tactical hides=Standard", 8, false },
+	{ "No Standard: ... and from Tactical back to Modern", "theme:light style:modern " W2_P25, "ok 7 2 up up up up ok ok",
+	  "shows=Display_style shows=Modern hides=Standard", 9, false },
 };
 #endif
 // Measure the actual menu text, including after scrolling and switching Large text off again.
