@@ -18,6 +18,7 @@
 //   reboot              power off and on: the screens start over, the settings stay
 //   receivers:2         a receiver per dual watch channel; rxa:/rxb:<src>,<dst>,g|p a call on A's / B's own,
 //                       rxaend / rxbend its end
+//   dualclassic         select the classic dual-watch display
 //   tune:a|b            dual watch: the receiver moves to channel A or B (a call there holds it)
 //   hop:a|b             the same just before the next key, with no UI pass between: the key reads the view as the
 //                       radio left it
@@ -4063,6 +4064,13 @@ static bool run_token(char *t, char *err, size_t len)
 		ui_apply_setting(UI_SET_W2_HOME, 1);
 		return true;
 	}
+#if CONFIG_DUAL_WATCH
+	if (strcmp(t, "dualclassic") == 0) {
+		if (!ui_st.dual.classic)
+			ui_dual_display_toggle(false);
+		return true;
+	}
+#endif
 #if CONFIG_W2_STYLES
 	if (strcmp(t, "style") == 0 && arg != NULL) {	// W2WFP: the display style (w2wfp.md 30): standard, tactical, modern
 		int v = strcmp(arg, "tactical") == 0 ? UI_W2_STYLE_TACTICAL : strcmp(arg, "modern") == 0 ?
