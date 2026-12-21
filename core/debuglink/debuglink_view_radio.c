@@ -18,6 +18,9 @@
 #include "radio/mic_gain.h"
 #include "radio/ref_trim.h"
 #include "radio/tx_limit.h"
+#if CONFIG_DSTAR
+#include "dstar/radio_dstar.h"
+#endif
 #include "radio/pa_keyup.h"
 #include "radio/pa_sweep.h"
 #include "radio/pa_keyrun.h"
@@ -47,6 +50,35 @@ static const char *word(uint8_t v, const char *const *names, uint8_t n)
 {
 	return v < n ? names[v] : "?";
 }
+
+#if CONFIG_DSTAR
+void debuglink_view_dstar_history(dl_text_t *t)
+{
+	uint32_t newest = radio_dstar_history_id();
+	unsigned count = newest < DSTAR_HISTORY ? newest : DSTAR_HISTORY;
+	dl_text(t, "dstar.count=%u\ndstar.latest=%u\n", count, (unsigned)newest);
+	for (unsigned i = 0; i < count; i++) {
+		radio_dstar_tx_debug_t d;
+		if (!radio_dstar_history_read(newest, i, &d)) {
+			dl_text(t, "dstar.retry=1\n");
+			return;
+		}
+		dl_text(t, "ds%u.start_ms=%u\n", i, (unsigned)d.start_ms);
+		dl_text(t, "ds%u.duration_ms=%u\n", i, (unsigned)d.duration_ms);
+		dl_text(t, "ds%u.blocks=%u\n", i, (unsigned)d.blocks);
+		dl_text(t, "ds%u.mic_null=%u\n", i, (unsigned)d.mic_null);
+		dl_text(t, "ds%u.mic_peak=%u\n", i, (unsigned)d.mic_peak);
+		dl_text(t, "ds%u.mic_active=%u\n", i, (unsigned)d.mic_active);
+		dl_text(t, "ds%u.encoded=%u\n", i, (unsigned)d.encoded);
+		dl_text(t, "ds%u.slow=%u\n", i, (unsigned)d.slow);
+		dl_text(t, "ds%u.voice_frames=%u\n", i, (unsigned)d.voice_frames);
+		dl_text(t, "ds%u.silence_frames=%u\n", i, (unsigned)d.silence_frames);
+		dl_text(t, "ds%u.rx_good=%u\n", i, (unsigned)d.rx_good);
+		dl_text(t, "ds%u.rx_bad=%u\n", i, (unsigned)d.rx_bad);
+		dl_text(t, "ds%u.spk_active=%u\n", i, (unsigned)d.spk_active);
+	}
+}
+#endif
 
 // The speaker route of the beeps (section audio; the features section has no room left): which stream played them,
 // their lead-in and the amplifier hang (radio-features.md 4); and the PCM stream's timing, which a speaker test reads to
@@ -92,6 +124,18 @@ void debuglink_view_audio(dl_text_t *t)
 	unsigned brightness = settings_begin()->brightness;
 	settings_end(hal_millis());	// nothing changed: nothing to save
 	dl_text(t, "set.brightness=%u\n", brightness);
+#if CONFIG_DSTAR
+	// The last D-STAR transmission (radio_dstar.h radio_dstar_tx_debug): read after release, as the host port may
+	// not answer while the radio transmits
+	radio_dstar_tx_debug_t d;
+	radio_dstar_tx_debug(&d);
+	dl_text(t, "dstar.tx_blocks=%u\ndstar.tx_mic_null=%u\ndstar.tx_mic_peak=%u\ndstar.tx_encoded=%u\n",
+		(unsigned)d.blocks, (unsigned)d.mic_null, (unsigned)d.mic_peak, (unsigned)d.encoded);
+	dl_text(t, "dstar.tx_slow=%u\ndstar.tx_voice_frames=%u\ndstar.tx_silence_frames=%u\n", (unsigned)d.slow,
+		(unsigned)d.voice_frames, (unsigned)d.silence_frames);
+	dl_text(t, "dstar.tx_mic_active=%u\ndstar.rx_good=%u\ndstar.rx_bad=%u\ndstar.rx_spk_active=%u\n",
+		(unsigned)d.mic_active, (unsigned)d.rx_good, (unsigned)d.rx_bad, (unsigned)d.spk_active);
+#endif
 }
 
 // The last PA drive sweep (RADIO op 39): the points it ran and the top level's drive it counted from

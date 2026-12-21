@@ -19,7 +19,7 @@ static volatile uint8_t mic_sens = MIC_SENS_MEDIUM;
 // W2WFP (w2wfp.md 36.4): the gain of each mode (MIC_GAIN_MODE_*), MIC_GAIN_MODE_UNSET until one is set, and the mode
 // the current gain was resolved for
 static volatile uint8_t mode_step[MIC_GAIN_MODES] = { MIC_GAIN_MODE_UNSET, MIC_GAIN_MODE_UNSET, MIC_GAIN_MODE_UNSET,
-						     MIC_GAIN_MODE_UNSET };
+						     MIC_GAIN_MODE_UNSET, MIC_GAIN_MODE_UNSET, MIC_GAIN_MODE_UNSET };
 static volatile uint8_t live_mode;
 
 // The step and the sensitivity to the board's gain or the voice paths' scaling. Sensitivity Medium sends the step as
@@ -31,8 +31,7 @@ static uint8_t step_of(uint8_t mode)
 	return own <= MIC_GAIN_STEPS ? own : mic_step;
 }
 
-// A radio_mode_t as an index: FM, DMR, NXDN and P25 have one each, anything else is DMR's (the mode a digital
-// transmission without its own gain behaves as)
+// Gain slots follow menu order. P25 and NXDN differ from radio_mode_t order.
 static uint8_t index_of(uint8_t radio_mode)
 {
 	const radio_mode_t m = (radio_mode_t)radio_mode;
@@ -42,8 +41,14 @@ static uint8_t index_of(uint8_t radio_mode)
 	if (m == RADIO_MODE_NXDN) {
 		return 2;
 	}
-	if (m == RADIO_MODE_P25 || m == RADIO_MODE_DSTAR) {
-		return 3;	// D-STAR: P25's, the other software codec's
+	if (m == RADIO_MODE_P25) {
+		return 3;
+	}
+	if (m == RADIO_MODE_DSTAR) {
+		return MIC_GAIN_MODE_DSTAR;
+	}
+	if (m == RADIO_MODE_YSF) {
+		return MIC_GAIN_MODE_YSF;
 	}
 	return 1;
 }

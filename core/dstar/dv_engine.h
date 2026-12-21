@@ -24,6 +24,7 @@ typedef struct {
 	uint8_t seq;
 	volatile bool stopping;
 	bool tail;
+	volatile uint32_t *voice_frames, *silence_frames; // optional counters for this engine only
 } dstar_engine_t;
 
 extern const air_mode_t dstar_air_mode;

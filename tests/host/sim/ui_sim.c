@@ -28,6 +28,7 @@
 //   dlsel:a|b           the debug link selects A or B of the dual watch (view.dual_sel); no UI tick after it
 //   cpwrite, cpdel:<n>, zonesize:<z>,<n>   the codeplug is written: channel 40 first in zone 0, channel n deleted,
 //                       zone z cut to n channels
+//   chbad:<n>           channel n stays in its zone, but its record can't be read
 //   zonejob:<z>         another task (an import) deletes zone z (0-based) through the zone storage job
 //   fmrx / fmrxend      an FM signal opens / closes the squelch
 //   fsfound:<hz>,<tone>,<dBm>   the frequency search found a carrier: tone n (none), c<Hz x 10> or d<octal code>;
@@ -40,7 +41,8 @@
 //   ysfgps:<m>,<bearing>        the YSF caller's position is known: how far, which way
 //   ysftxgps:on|nofix|off       our position in our DN calls: on with a position, on without one, off
 //   ysfend                      the YSF call heard ends
-//   chkind:<n>,p25|nxdn|aes|ysf[,<name>]  a stored tagged channel (0 = current), with an optional name (_ = space)
+//   chkind:<n>,p25|p25tr|nxdn|aes|ysf[,<name>]  a stored tagged channel (0 = current; p25tr a trunked P25 one), with an
+//                       optional name (_ = space)
 //   p25t:<state>[,<tg>[,<reg>[,<tx>[,<why>[,<p2>]]]]]  the channel on view is a trunked P25 one (CONFIG_P25_TRUNK
 //                       builds), its follower in state 1 finding the system, 2 on the control channel, 3 following
 //                       talk group tg; reg the registration state (p25_reg_t, 8 blocked); tx 1 turns the transmit side
@@ -72,6 +74,7 @@
 //   contacts:<n>        the same up to contact n (a list just past 128 at 220)
 //   channels:full       every channel number past the 40 holds one ("Far 41" ...), but every third: a list past 128
 //   color:<name>        the highlight color (sim_color_find); strip:on|off  the filled status bar (Settings > Display)
+//   dualclassic        select classic dual watch independently of the color theme
 //   theme:<name>        the color theme (sim_theme_find: dark, light, high_contrast, night)
 //   night:red|green|off W2WFP night mode's tint as the panel shows it (the PNG too)
 //   style:<name>        W2WFP display style: standard, tactical, modern; utcoff:<h> the clock's hours from UTC;
@@ -895,8 +898,12 @@ uint16_t codeplug_channel_count(void)
 	return top;
 }
 
+static uint16_t sim_ch_bad;	// chbad:N: channel N's record can't be read
+
 bool codeplug_channel(uint16_t number, channel_t *out)
 {
+	if (sim_ch_bad != 0 && number == sim_ch_bad)
+		return false;
 	const channel_t *e = sim_edit(number);
 	if (e != NULL) {
 		*out = *e;
@@ -2475,8 +2482,10 @@ bool ui_svc_dual(const ui_dual_ref_t ref[2], uint8_t sel)
 	for (int i = 0; i < 2; i++) {
 		if (!ref[i].vfo) {
 			zone_t z;
-			if (!codeplug_zone(ref[i].zone, &z) || ref[i].pos >= z.count)
-				return false;
+			channel_t c;
+			if (!codeplug_zone(ref[i].zone, &z) || ref[i].pos >= z.count ||
+			    !codeplug_channel(z.channels[ref[i].pos], &c) || codeplug_kind_trunked(c.kind))
+				return false;	// unreadable or trunked: refused, as in ui_svc_radio.c
 		}
 		if (!sim_same(&sim_dual[i], &ref[i]))
 			sim_keep_ok[i] = false;
@@ -3147,6 +3156,7 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
 	sim_cp_serial = 0;
 	sim_cp_insert = false;
 	sim_cp_deleted = 0;
+	sim_ch_bad = 0;
 	memset(sim_zone_size, 0, sizeof sim_zone_size);
 	sim_zones_edited = false;
 	sim_zn = 0;
@@ -3843,6 +3853,10 @@ static bool run_token(char *t, char *err, size_t len)
 		advance(300);
 		return true;
 	}
+	if (strcmp(t, "chbad") == 0 && arg != NULL) {
+		sim_ch_bad = (uint16_t)atoi(arg);
+		return true;
+	}
 	if (strcmp(t, "cpwrite") == 0 || (strcmp(t, "cpdel") == 0 && arg != NULL) ||
 			(strcmp(t, "zonesize") == 0 && arg != NULL)) {	// the codeplug changes under the radio
 		if (t[2] == 'w') {
@@ -4173,7 +4187,8 @@ static bool run_token(char *t, char *err, size_t len)
 					*ch = ' ';
 		}
 		c.kind = strcmp(k, "aes") == 0 ? CODEPLUG_KIND_DMR_AES : strcmp(k, "ysf") == 0 ? CODEPLUG_KIND_YSF :
-			strcmp(k, "nxdn") == 0 ? CODEPLUG_KIND_NXDN : CODEPLUG_KIND_P25;
+			strcmp(k, "nxdn") == 0 ? CODEPLUG_KIND_NXDN :
+			strcmp(k, "p25tr") == 0 ? CODEPLUG_KIND_P25_TRUNK : CODEPLUG_KIND_P25;
 #if CONFIG_DSTAR
 		if (strcmp(k, "dstar") == 0)
 			c.kind = CODEPLUG_KIND_DSTAR;
@@ -4322,6 +4337,7 @@ static bool run_token(char *t, char *err, size_t len)
 		view.p25.flags = RADIO_P25_ON | (tx ? RADIO_P25_TRUNK_TX : 0);
 		view.p25.trunk = (uint8_t)st;
 		view.p25.treg = (uint8_t)reg;
+		view.p25.tsys_ok = reg != P25_REG_BLOCKED;	// the identity checked (before that it reads as being found)
 		view.p25.p2 = (uint8_t)p2;
 		view.p25.dst = tg;
 		if (why) {
@@ -4593,6 +4609,13 @@ static bool run_token(char *t, char *err, size_t len)
 		advance(1100);
 		return true;
 	}
+#if CONFIG_DUAL_WATCH
+	if (strcmp(t, "dualclassic") == 0) {
+		if (!(ui_svc_setting_get(UI_SET_DUAL_B) & UI_DUAL_CLASSIC))
+			ui_dual_display_toggle(false);
+		return true;
+	}
+#endif
 	if ((strcmp(t, "color") == 0 || strcmp(t, "strip") == 0 || strcmp(t, "theme") == 0) && arg != NULL) {
 		bool color = t[0] == 'c', theme = t[0] == 't';
 		int v = color ? sim_color_find(arg) : theme ? sim_theme_find(arg) :

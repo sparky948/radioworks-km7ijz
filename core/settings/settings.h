@@ -285,7 +285,8 @@ typedef struct {
 	uint8_t rx_hold[4];
 	uint8_t rx_track;
 	uint8_t rx_adapt_off;
-	uint8_t reserved_tune[3];
+	// Formerly reserved: 1..11 encode steps 0..10. Both zero and erased bytes mean inherit.
+	uint8_t mic_gain_dstar, mic_gain_ysf, reserved_tune;
 } settings_t;
 #define SETTINGS_TUNE_BIAS	8	// rx_sync / rx_hold: stored as the adjustment + 8
 

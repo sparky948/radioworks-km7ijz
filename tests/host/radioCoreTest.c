@@ -355,8 +355,9 @@ static void air_ev(fake_air_t *p, uint8_t kind, const air_chunk_t *c)
 // A P25 trunked site around the radio (test_p25_trunk): its control channel on cc_hz, and the far radio's voice
 // heard only on voice_hz. On any other frequency the receiver hears noise
 static struct {
-	bool on;
+	bool on, preempt;
 	uint32_t cc_hz, voice_hz;
+	bool regroup_grant;
 	uint16_t grant_tg, grant_ch;	// a group voice grant sent, 0: none
 	bool grant_enc;
 	bool iden2;			// identifier 2 (out of the radio's bands) sent too
@@ -4441,6 +4442,35 @@ static void tx_once(void)
 	run(1000);
 }
 
+// A private caller stays in Recent, but the reply belongs to the memory on which the call was heard.
+static void test_dmr_reply_channel_change(void)
+{
+	for (int ended = 0; ended < 2; ended++) {
+		dmr_start(true);
+		chans[1] = chans[4];	// same contact, slot, color code and access policy
+		chans[1].rx_hz = chans[1].tx_hz = 439500000;
+		zones[0].count = 2;
+		zones[0].channels[1] = 4;
+		req(RREQ_ZONE, 1);
+		req(RREQ_ZONE, 0);
+		run(50);
+		CHECK(sm.view.channel_number == 1 && hw.rx_hz == chans[1].rx_hz);
+		hear_call(false, 9996543, 9995555, 2, 1, ended);
+		CHECK(ended ? sm.view.dmr.reply_active : sm.view.dmr.state == RDMR_RX);
+		if (!ended)
+			chans[4].contact = 3;	// a late RX end must not override even a different default
+		req(ended ? RREQ_ZONE_POS : RREQ_CH_STEP, 1);
+		run(1500);
+		CHECK(sm.view.channel_number == 4 && hw.rx_hz == chans[4].rx_hz);
+		CHECK(sm.view.dmr.last.src == 9995555 && !sm.view.dmr.reply_active);
+		unsigned first = sim.air_count;
+		tx_once();
+		dmr_lc_t l;
+		air_lc(first, &l);
+		CHECK(sim.air_count > first && l.flco == DMR_FLCO_GROUP_VOICE && l.dst == (ended ? 201u : 9u));
+	}
+}
+
 static void test_dmr_voice_features(void)
 {
 	const radio_dmr_view_t *d = &sm.view.dmr;
@@ -5304,7 +5334,20 @@ static void test_ui_requests(void)
 // ---- The UI's service glue (core/ui/ui_svc_radio.c, ui_svc_storage.c, ui_svc_data.c) on the radio core: the
 // requests go straight into the state machine here instead of through radio_task.c's queue ----
 
-uint32_t hal_millis(void) { return now; }
+uint32_t hal_millis(void)
+{
+#if CONFIG_P25_TRUNK
+	if (site.preempt) {
+		// The provider finishes a control unit one millisecond after the radio task sampled the clock.
+		uint32_t sampled = now++;
+		site.preempt = false;
+		air_step1(0);
+		air_step1(0);
+		return sampled;
+	}
+#endif
+	return now;
+}
 void hal_delay_ms(uint32_t ms) { now += ms; }	// the PA sweep op's wait
 void radio_get_view(radio_view_t *v) { *v = sm.view; }
 uint32_t radio_view_serial(void) { return sm.serial; }
@@ -7909,9 +7952,17 @@ static void test_factory_reset(void)
 	memset(&sim_flash_data[0x10000u], 0x24, 64);		// the calibration copy
 	static const uint8_t magic[4] = { 0x4F, 0x44, 0x52, 0x4E };
 	CHECK(sim_flash.write(reset_map.native_addr, magic, 4));
+	CHECK(ui_svc_setting_set(UI_SET_MIC_GAIN, 8));
+	CHECK(ui_svc_setting_get(UI_SET_MIC_GAIN_DSTAR) == 8 && ui_svc_setting_get(UI_SET_MIC_GAIN_YSF) == 8);
+	CHECK(ui_svc_setting_set(UI_SET_MIC_GAIN_DSTAR, 0));
+	CHECK(ui_svc_setting_set(UI_SET_MIC_GAIN_YSF, 10));
+	CHECK(ui_svc_setting_set(UI_SET_MIC_GAIN, 3));
 	settings_begin()->squelch = 2;
 	settings_end(now);
 	CHECK(settings_flush());
+	settings_init();
+	CHECK(ui_svc_setting_get(UI_SET_MIC_GAIN_DSTAR) == 0 && ui_svc_setting_get(UI_SET_MIC_GAIN_YSF) == 10);
+	CHECK(ui_svc_setting_get(UI_SET_MIC_GAIN) == 3);
 	n_ev = 0;
 	CHECK(ui_svc_factory_reset());
 	storage_job_poll();
@@ -8806,6 +8857,7 @@ static void test_p25_rx(void)
 // --- D-STAR DV (core/dstar, from DM32-nxdn-p25): a channel of kind D-STAR runs the engine; PTT sends a header with
 // MYCALL from the radio name and the route from the channel's tag; a far station's call plays with its callsign ---
 #include "dstar/dv_engine.h"
+#include "dstar/radio_dstar.h"
 #include "dstar/dstar_codeplug.h"
 #include "dstar/tx_eq.h"
 
@@ -8857,7 +8909,22 @@ static void test_dstar(void)
 	// A channel tag with no route: CQCQCQ, simplex (DIRECT)
 	CHECK(codeplug_tag_write(3, chans[3].name, &tag, NULL, 0));
 	req(RREQ_PTT, 1);
-	run(1500);
+	run(400);
+#if CONFIG_BEEP
+	// A speaker tone during a DV transmission must leave the microphone callback installed.
+	beep_stats_t before, after;
+	beep_get_stats(&before);
+	int starts = aud.starts;
+	CHECK(aud.started && aud.cb != NULL);
+	sm.set.tones_off = 0;
+	sm.set.beep_level = 50;
+	req(RREQ_BEEP, BEEP_TX_PERMIT_SHORT);
+	beep_get_stats(&after);
+	CHECK(after.shared == before.shared + 1);
+	CHECK(aud.started && aud.starts == starts);
+#endif
+	run(1100);
+	CHECK(aud.started && radio_dstar_streaming());
 	CHECK(hw.keyed && sm.view.state == RS_TX && sm.view.tx_deny == TXDENY_NONE && hw.tx_bw == RADIO_BW_12K5);
 	CHECK(!strcmp(sm.view.dstar.destination, "CQCQCQ"));
 	req(RREQ_PTT, 0);
@@ -8885,6 +8952,22 @@ static void test_dstar(void)
 	run(800);
 	CHECK(sm.view.state == RS_RX && sm.view.dstar.rx && sm.view.dstar.played && !strcmp(sm.view.dstar.source, "N0CALL"));
 	CHECK(aud.pcm && hw.led[LED_GREEN]);
+	// A long call, then no more modem chunks, including no end marker or idle noise.
+	run(1800);
+	CHECK(sm.view.dstar.rx && aud.pcm && hw.led[LED_GREEN]);
+	far_hz = 1;	// the fake provider stops delivering to the receiver
+	dstar_engine_stop(&far);
+	run(400);
+	CHECK(sm.view.dstar.rx);
+	run(1600);
+	CHECK(!sm.view.dstar.rx && !sm.view.dstar.played && sm.view.state != RS_RX);
+	CHECK(!aud.pcm && !hw.led[LED_GREEN] && radio_dstar_running());
+	far_hz = 0;
+	dstar_engine_close(&far);
+	CHECK(dstar_engine_open(&far, &fake_air1, &hooks, NULL));
+	CHECK(dstar_engine_prime(&far, &reply) && air_session_tx_go(&far.session));
+	run(800);
+	CHECK(sm.view.dstar.rx && sm.view.dstar.played && hw.led[LED_GREEN]);
 	dstar_engine_stop(&far);
 	run(600);
 	CHECK(!sm.view.dstar.rx && sm.view.state != RS_RX);
@@ -8930,10 +9013,30 @@ static void test_dstar(void)
 	storage_job_poll();
 	CHECK(ui_svc_dstar_message(back, false) && back[0] == 0);
 
+#if CONFIG_DEBUGLINK
+	// Only the three accepted PTTs count. A short fourth key-up must
+	// leave the second transmission and its subsequent RX evidence intact.
+	radio_dstar_tx_debug_t previous, retained;
+	CHECK(radio_dstar_history_id() == 3);
+	CHECK(radio_dstar_history_read(3, 1, &previous));
+	CHECK(previous.duration_ms && previous.rx_good + previous.rx_bad > 0);
+	req(RREQ_PTT, 1);
+	run(300);
+	req(RREQ_PTT, 0);
+	run(600);
+	CHECK(radio_dstar_history_id() == 4);
+	CHECK(!radio_dstar_history_read(3, 0, &retained));
+	CHECK(!radio_dstar_history_read(4, 3, &retained));
+#endif
 	// Off the channel: the engine stops
 	req(RREQ_ZONE_POS, 0);
 	run(100);
 	CHECK(!radio_dstar_running());
+#if CONFIG_DEBUGLINK
+	CHECK(radio_dstar_history_read(4, 2, &retained));
+	CHECK(retained.start_ms == previous.start_ms && retained.rx_good == previous.rx_good &&
+	      retained.rx_bad == previous.rx_bad && retained.voice_frames == previous.voice_frames);
+#endif
 	aud.feed = false;
 	cp_radio_name = "";
 	kv_t3_clear();
@@ -9795,6 +9898,10 @@ static void site_unit(void)
 		m.u.grant.tg = site.grant_tg;
 		m.u.grant.src = 1001;
 		p25_tsbk_make(&m, b[n++]);
+		if (site.regroup_grant) {
+			b[n - 1][0] = 2;
+			b[n - 1][1] = 0x90;
+		}
 	}
 	while (n < 2) {
 		p25_tsbk_t m = { 0 };
@@ -9982,6 +10089,31 @@ static void test_p25_trunk(void)
 	p25_view_text(buf, sizeof buf);
 	CHECK(strstr(buf, "p25.run.rx_nac=659\n") != NULL && strstr(buf, "p25.run.unit_id=4321\n") != NULL);
 
+	// A provider interrupt between sampling the clock and ticking the follower must not cause a false loss.
+	radio_p25_trunk_view_t before, after;
+	radio_p25_trunk_view(&before);
+	now += 4;	// The preemption advances the clock to the next 5 ms step.
+	site.preempt = true;
+	radio_p25_poll(&sm.view.p25);
+	CHECK(!site.preempt && v->trunk == RADIO_P25_TRUNK_CONTROL);
+	run(150);
+	radio_p25_trunk_view(&after);
+	CHECK(after.v.cc_lost == before.v.cc_lost && after.v.blocks > before.v.blocks);
+
+	// A stray voice header on the control frequency, then signaling again without a terminator.
+	// No grant was followed, so it must never open the speaker or leave the radio showing a call.
+	site.on = false;
+	far_begin(TS_NAC, 1001, false, 0);
+	CHECK(p25_engine_tx_prepare(&far_eng) && p25_engine_tx_go(&far_eng));
+	far_tx = true;
+	run(180);
+	far_stop();
+	site.on = true;
+	CHECK(v->trunk == RADIO_P25_TRUNK_CONTROL && sm.view.state == RS_IDLE);
+	CHECK(!hw.led[LED_GREEN] && !hw.audio && !(v->flags & (RADIO_P25_RX | RADIO_P25_PLAYED)));
+	run(600);
+	CHECK(v->trunk == RADIO_P25_TRUNK_CONTROL && sm.view.state == RS_IDLE && !hw.led[LED_GREEN]);
+
 	// PTT on a trunked channel: refused, nothing keyed
 	int keyed = hw.tx_calls;
 	req(RREQ_PTT, 1);
@@ -10025,6 +10157,7 @@ static void test_p25_trunk(void)
 	p25_engine_tx_stop(&far_eng);
 	run(2100);	// no reply this time: back after the wait
 	CHECK(!far_tx && hw.rx_hz == TS_CC1 && v->trunk == RADIO_P25_TRUNK_CONTROL && sm.view.state == RS_IDLE);
+	CHECK(!hw.led[LED_GREEN] && !hw.audio);
 	imbeVoiceGetStats(&vs);
 	radio_p25_stats(&st);
 	CHECK(vs.rx_calls == 2 && vs.rx_in > 0 && st.trunk_retunes >= 2 && st.trunk_untuned == 0 && st.tx_calls == 0);
@@ -10141,6 +10274,8 @@ static void test_p25_trunk(void)
 enum { P2_IDLE, P2_PTT, P2_V4, P2_V2, P2_ACTIVE, P2_END };
 static struct {
 	uint64_t seed;
+	uint8_t tg;
+	bool regroup;
 	uint8_t slot;			// the call's slot
 	uint8_t algid;			// the call's: clear, or encrypted
 	uint16_t sfs;			// superframes of voice to send, then the end; 0: idle
@@ -10167,6 +10302,8 @@ static void p2_call(uint8_t slot, uint8_t algid, uint16_t sfs)
 {
 	uint8_t info[12] = { algid, 0x12, 0x34 };
 
+	p2s.tg = 201;
+	p2s.regroup = false;
 	p2s.slot = slot;
 	p2s.algid = algid;
 	p2s.sfs = sfs;
@@ -10190,20 +10327,25 @@ static void p2_pdu(uint8_t *pdu, uint8_t type)
 		pdu[13] = 0;
 		pdu[14] = (uint8_t)(1001 >> 8);
 		pdu[15] = (uint8_t)1001;
-		pdu[17] = 201;
+		pdu[17] = p2s.tg;
 	} else if (type == P2_ACTIVE) {
 		pdu[0] = P25P2_MAC_ACTIVE << 5;
 		pdu[1] = P25P2_MSG_GRP_VCU;
 		pdu[2] = p2s.algid != P25_ALGID_CLEAR ? P25_SVC_PROTECTED : 0;
-		pdu[4] = 201;
+		pdu[4] = p2s.tg;
 		pdu[6] = (uint8_t)(1001 >> 8);
 		pdu[7] = (uint8_t)1001;
+		if (p2s.regroup) {
+			memmove(pdu + 3, pdu + 2, 6);
+			pdu[1] = 0x80;
+			pdu[2] = 0x90;
+		}
 	} else if (type == P2_END) {
 		pdu[0] = P25P2_MAC_END_PTT << 5 | P25P2_OFFSET_NONE << 2;
 		pdu[2] = (uint8_t)(TS_NAC >> 8);
 		pdu[3] = (uint8_t)TS_NAC;
 		memset(pdu + 13, 0xFF, 3);
-		pdu[17] = 201;
+		pdu[17] = p2s.tg;
 	} else {
 		pdu[0] = P25P2_MAC_IDLE << 5 | P25P2_OFFSET_NONE << 2;
 	}
@@ -10224,6 +10366,8 @@ static void p2_burst(uint8_t pos)
 		// The burst's index among the slot's six: SACCH last
 		uint8_t n = sacch ? 5 : (uint8_t)(pos / 2);
 		type = p2s.sf_n == 0 ? first[n] : p2s.sf_n < p2s.sfs ? voice[n] : last[n];
+		if (p2s.regroup && type == P2_PTT)
+			type = P2_ACTIVE;	// late entry without MAC_PTT
 	}
 	if (type == P2_V4 || type == P2_V2) {
 		for (uint8_t n = 0; n < (type == P2_V4 ? 4 : 2); n++) {
@@ -10378,6 +10522,34 @@ static void test_p25_phase2(void)
 	site.grant_tg = 0;
 	run(1000 + P25_FOLLOW_REPLY_HANG_MS);	// W2WFP: the reply wait on the voice channel first (w2wfp.md 27)
 	CHECK(!far_tx && hw.rx_hz == TS_CC1 && v->trunk == RADIO_P25_TRUNK_CONTROL);
+
+	// Common control channel, TDMA voice. MFID 90 late entry on slot 1,
+	// then an A4 simulselect member grant with the supergroup on slot 0.
+	for (int i = 0; i < 3; i++) {
+		uint8_t add[12] = { 0, 0x90, 0, 202, 0, 201 };
+		uint8_t cmd[12] = { 0x30, 0xA4, 0xE1, 0, 202, 0, 0, 0, 0, 201 };
+
+		ambeVoiceResetStats();
+		memcpy(site.out, i ? cmd : add, sizeof add);
+		site.out_reps = 3;
+		site.regroup_grant = i == 0;
+		site.grant_tg = i ? 201 : 202;
+		site.grant_ch = i ? 0x3018 : 0x3019;
+		p2_call(i ? 0 : 1, P25_ALGID_CLEAR, 7);
+		p2s.tg = i == 2 ? 203 : 202;
+		p2s.regroup = i == 0;
+		run(1200);
+		site.grant_tg = 0;
+		ambeVoiceGetStats(&as);
+		if (i == 2) {
+			CHECK(hw.rx_hz == TS_CC1 && !as.rx_in && !(v->flags & RADIO_P25_PLAYED));
+		} else {
+			CHECK(hw.rx_hz == TS_P2 && (v->flags & RADIO_P25_PLAYED) && v->dst == 202);
+			CHECK(as.rx_in > 0 && v->src == 1001);
+		}
+		run(2600);
+		CHECK(hw.rx_hz == TS_CC1 && v->trunk == RADIO_P25_TRUNK_CONTROL);
+	}
 
 	// An encrypted call on slot 1 (encryption skip off): followed, shown encrypted, not played
 	ambeVoiceResetStats();
@@ -10599,7 +10771,7 @@ static void test_p25_trunk_tx(void)
 
 	// PTT before the system is found: no control channel
 	req(RREQ_ZONE_POS, 2);
-	CHECK(radio_p25_trunked() && radio_p25_trunk_tx() && (v->flags & RADIO_P25_TRUNK_TX));
+	CHECK(radio_p25_trunked() && radio_p25_trunk_tx() && (v->flags & RADIO_P25_TRUNK_TX) && !v->tsys_ok);
 	CHECK(!sm.view.split_ok);	// the system says where: no talkaround or reverse (radio-features.md 6.3)
 	req(RREQ_SPLIT, RADIO_SPLIT_TALKAROUND);
 	CHECK(sm.view.split == RADIO_SPLIT_OFF);
@@ -10610,7 +10782,7 @@ static void test_p25_trunk_tx(void)
 	// Registration, unanswered: sent on the control channel's inbound frequency, retried
 	run(4000);
 	CHECK(site.reg_rx >= 2 && site.bad_rx == 0 && site.last.src == 4321 && site.last.wacn == TS_WACN && hw.tx_hz == TS_CC1 + TS_OFFSET);
-	CHECK(v->trunk == RADIO_P25_TRUNK_CONTROL && v->treg == P25_REG_RETRY && !hw.keyed && hw.rx_hz == TS_CC1);
+	CHECK(v->trunk == RADIO_P25_TRUNK_CONTROL && v->treg == P25_REG_RETRY && v->tsys_ok && !hw.keyed && hw.rx_hz == TS_CC1);
 	CHECK(sm.view.state == RS_IDLE && fair[0].keyed_violations == 0);
 	req(RREQ_PTT, 1);
 	CHECK(sm.view.tx_deny == TXDENY_TRUNK && v->twhy == RADIO_TRUNK_WHY_NOT_REG && hw.tx_calls == keyed + site.reg_rx);
@@ -10704,8 +10876,9 @@ static void test_p25_trunk_tx(void)
 	site.on = false;
 }
 
-// A system heard naming WACN $BEEFF (blocked as $BEE00 is) gets nothing from the radio until power off: not on this visit, not when the
-// channel is left and taken again, not when the site later names another WACN. Power on again forgets it
+// A system heard naming WACN $BEEFF (blocked as $BEE00 is) gets nothing from the radio: not on this visit, not when the
+// channel is left and taken again (checked anew, before anything is sent). Nothing is kept: when the site names
+// another WACN, the radio registers
 static void test_p25_trunk_wacn_nogo(void)
 {
 	const radio_p25_view_t *v = &sm.view.p25;
@@ -10744,8 +10917,7 @@ static void test_p25_trunk_wacn_nogo(void)
 	      hw.tx_calls == keyed);
 	req(RREQ_PTT, 0);
 	run(1000);
-	// Left and taken again, the site naming another WACN now: still nothing
-	site.wacn = TS_WACN;
+	// Left and taken again: blocked again, nothing sent
 	req(RREQ_ZONE_POS, 0);
 	run(500);
 	req(RREQ_ZONE_POS, 2);
@@ -10756,9 +10928,9 @@ static void test_p25_trunk_wacn_nogo(void)
 	CHECK(sm.view.tx_deny == TXDENY_TRUNK && v->twhy == RADIO_TRUNK_WHY_BLOCKED && hw.tx_calls == keyed);
 	req(RREQ_PTT, 0);
 	req(RREQ_ZONE_POS, 0);
-	// Power on again: forgotten, it registers
-	start();
-	p25_defaults();
+	// The site names another WACN now: it registers, no restart needed
+	site.wacn = TS_WACN;
+	run(500);
 	req(RREQ_ZONE_POS, 2);
 	run(4000);
 	CHECK(site.reg_rx >= 1 && v->treg == P25_REG_READY);
@@ -10831,6 +11003,122 @@ static void test_p25_conv_wacn_nogo(void)
 	req(RREQ_PTT, 0);
 	site.lc_sysid = 0;
 	req(RREQ_ZONE_POS, 0);
+}
+
+// A blocked trunked system blocks only itself: after one with many control channels, a P25 simplex channel still
+// transmits (#1896). A conventional channel naming a blocked system is refused there, also when left and taken again,
+// until another conventional channel names one: only the last is kept. A conventional channel on a blocked system's
+// control channel is refused too: its status broadcasts name the system
+#define NF_SIMPLEX	451300000u
+#define NF_RPT		451400000u
+static void test_p25_block_scope(void)
+{
+	const radio_p25_view_t *v = &sm.view.p25;
+
+	setup_codeplug_p25();
+	add(3, "P25T sys", TS_CC1, RADIO_MODE_DMR, false, 2);
+	chans[3].kind = CODEPLUG_KIND_P25_TRUNK;
+	chans[3].system = 0;
+	add(4, "P25 simp", NF_SIMPLEX, RADIO_MODE_P25, false, 2);
+	stored_p25[4] = (p25_conv_cfg_t){ .conv = { TS_NAC, TS_NAC, P25_SQUELCH_SELECTIVE }, .unit_id = 1234567 };
+	add(5, "P25 rpt2", NF_RPT, RADIO_MODE_P25, false, 2);
+	stored_p25[5] = stored_p25[4];
+	memset(&stored_trunk, 0, sizeof stored_trunk);
+	stored_trunk.sys = (p25_tsys_t){ .wacn = P25_CP_WACN_ANY, .sysid = TS_SYSID, .cc_nac = TS_NAC };
+	stored_trunk.unit_id = 4321;
+	stored_trunk.ctl_count = 9;
+	for (uint8_t i = 0; i < 9; i++) {
+		stored_trunk.ctl[i] = (p25_ctl_t){ .chan = (uint16_t)(0x1001 + i), .rx_hz = TS_CC1 + i * 12500u };
+		stored_trunk.ctl_site[i] = 7;
+	}
+	stored_trunk.iden_set = 1u << 1;
+	stored_trunk.iden[1] = (p25_iden_t){ .base_hz = TS_BASE, .spacing_hz = 12500, .tx_offset_hz = TS_OFFSET,
+					     .type = P25_IDEN_FDMA };
+	stored_trunk.talk_group = 201;
+	memset(&site, 0, sizeof site);
+	site.cc_hz = TS_CC1;
+	site.cc_in_hz = TS_CC1 + TS_OFFSET;
+	site.voice_hz = TS_VOICE;
+	site.ans_reg = site.ans_aff = site.ans_req = SITE_ANS_ACCEPT;
+	site.wacn = 0xBEEFF;
+	site.on = true;
+	start();
+	p25_defaults();
+
+	req(RREQ_ZONE_POS, 2);
+	run(4000);
+	CHECK(v->trunk == RADIO_P25_TRUNK_CONTROL && v->treg == P25_REG_BLOCKED && site.reg_rx == 0);
+	site.on = false;
+	req(RREQ_ZONE_POS, 3);
+	run(1000);
+	req(RREQ_PTT, 1);
+	run(400);
+	CHECK(sm.view.state == RS_TX && hw.keyed && hw.tx_hz == NF_SIMPLEX);
+	req(RREQ_PTT, 0);
+	run(500);
+	// The trunked channel again: checked anew, blocked again, nothing sent
+	site.on = true;
+	req(RREQ_ZONE_POS, 2);
+	run(4000);
+	CHECK(v->treg == P25_REG_BLOCKED && !v->tsys_ok && site.reg_rx == 0);
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.tx_deny == TXDENY_TRUNK && v->twhy == RADIO_TRUNK_WHY_BLOCKED);
+	req(RREQ_PTT, 0);
+	// The simplex channel hears a blocked system's link control: refused there
+	site.on = false;
+	req(RREQ_ZONE_POS, 3);
+	run(300);
+	site.cc_hz = NF_SIMPLEX;
+	site.lc_wacn = 0xBEE7F;
+	site.on = true;
+	run(1000);
+	site.on = false;
+	run(300);
+	int keyed = hw.tx_calls;
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_AIR_NO_TX && !hw.keyed && hw.tx_calls == keyed);
+	req(RREQ_PTT, 0);
+	// Left and taken again, nothing heard since: still refused
+	req(RREQ_ZONE_POS, 0);
+	run(300);
+	req(RREQ_ZONE_POS, 3);
+	run(1000);
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_AIR_NO_TX && !hw.keyed);
+	req(RREQ_PTT, 0);
+	// Another repeater names a blocked system: refused there, and the simplex channel is forgotten
+	req(RREQ_ZONE_POS, 4);
+	run(300);
+	site.cc_hz = NF_RPT;
+	site.on = true;
+	run(1000);
+	site.on = false;
+	run(300);
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_AIR_NO_TX && !hw.keyed);
+	req(RREQ_PTT, 0);
+	req(RREQ_ZONE_POS, 3);
+	run(1000);
+	req(RREQ_PTT, 1);
+	run(400);
+	CHECK(sm.view.state == RS_TX && hw.keyed && hw.tx_hz == NF_SIMPLEX);
+	req(RREQ_PTT, 0);
+	run(500);
+	// A conventional channel on the blocked system's control channel: its status broadcasts name the system
+	req(RREQ_ZONE_POS, 0);
+	add(5, "P25 cc", TS_CC1, RADIO_MODE_P25, false, 2);
+	site.lc_wacn = 0;
+	site.cc_hz = TS_CC1;
+	site.on = true;
+	req(RREQ_ZONE_POS, 4);
+	run(1500);
+	keyed = hw.tx_calls;
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_AIR_NO_TX && !hw.keyed && hw.tx_calls == keyed);
+	req(RREQ_PTT, 0);
+	site.on = false;
+	req(RREQ_ZONE_POS, 0);
+	run(500);
 }
 
 #endif
@@ -10917,6 +11205,7 @@ static void test_p25(void)
 #endif
 	test_p25_trunk_wacn_nogo();
 	test_p25_conv_wacn_nogo();
+	test_p25_block_scope();
 #endif
 	test_p25_rx();
 	test_rx_ext_digital();
@@ -10929,6 +11218,9 @@ static void test_p25(void)
 #endif
 	test_p25_tx();
 #if CONFIG_DSTAR
+	// The preceding P25 test leaves its voice stream active. It would mask D-STAR ownership.
+	radio_p25_end();
+	CHECK(!imbeVoiceStreaming());
 	test_dstar();
 #endif
 	test_p25_tx_over_rx();
@@ -15765,6 +16057,7 @@ int main(void)
 	test_dmr_denied();
 	test_dmr_rpt_ticks_alone();
 	test_dmr_wake_leds();
+	test_dmr_reply_channel_change();
 	test_dmr_voice_features();
 	test_dmr_contact_added();
 	test_ui_requests();

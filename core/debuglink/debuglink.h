@@ -70,7 +70,8 @@ void debuglink_start(void);
 	X(NXDN_RAW, 43, "nxdn_raw")	/* W2WFP: the NXDN frames dropped though their LICH is clean, whole (debuglink_view_nxdn.c) */ \
 	X(YSF, 44, "ysf")		/* YSF on the channel: the call, our callsign and radio ID, DG-IDs, engine counters (debuglink_view_ysf.c); upstream's 42 */ \
 	X(YSF_RX, 45, "ysf_rx")	/* ... its voice paths (VW) and the soft modem's receive options (the same file); upstream's 43 */ \
-	X(YSF_ROOMS, 46, "ysf_rooms")	/* ... its rooms: what was asked, the node's reply (the same file); upstream's 44 */
+	X(YSF_ROOMS, 46, "ysf_rooms")	/* ... its rooms: what was asked, the node's reply (the same file); upstream's 44 */ \
+	X(DSTAR_HISTORY, 47, "dstar_history")
 
 typedef enum {
 #define DL_VIEW_ID(id, n, name)	DL_VIEW_##id = (n),
@@ -104,6 +105,7 @@ void debuglink_dmr_reset(void);
 // drive, the DMR PA key-up constants, the VFO's SFR role, the P25, NXDN and YSF settings (DL_OP_*;
 // returns a DL_ST_* status)
 void debuglink_view_radio(const radio_view_t *v, dl_text_t *t);
+void debuglink_view_dstar_history(dl_text_t *t);
 void debuglink_view_audio(dl_text_t *t);
 // The p25 section (debuglink_view_p25.c; "p25.built=0" without CONFIG_P25) and its counter reset
 void debuglink_view_p25(const radio_view_t *v, dl_text_t *t);

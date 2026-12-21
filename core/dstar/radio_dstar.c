@@ -26,6 +26,8 @@
 #endif
 
 #define QUEUE 16u // retain mic frames during simplex acquisition and the protected header
+// Longer than three 420 ms superframes, including the normal sync-loss interval.
+#define RX_STALL_US 1500000u
 #define RX_PREROLL 2u // cushion PCM playback against modem delivery jitter
 #define SIMPLEX_ACQUIRE_MS 120u
 #define PCM_PERIOD_US (AUDIO_BLOCK_MS * 1000u)
@@ -47,6 +49,10 @@ typedef struct {
 	dstar_ambe_t codec;
 	voice_queue_t rx, tx;
 	uint32_t codec_debt_us;
+	// Radio task only. Progress includes both sides of the audio queue.
+	uint32_t rx_progress_us;
+	uint8_t rx_call, rx_head, rx_tail;
+	bool rx_watching;
 	uint8_t call, ended, tx_gen, codec_gen;
 	uint8_t lead;
 	bool speaker, tx_slow, keyed;
@@ -254,6 +260,61 @@ typedef struct {
 	dstar_radio_t *radio;
 } audio_block_t;
 
+// Outside the shared codec window so changing channels preserves the evidence.
+// Prime into a spare slot. Only a successful key-up retires the oldest record.
+// RX continues updating the newest record until the next key-up.
+static volatile radio_dstar_tx_debug_t history[DSTAR_HISTORY + 1u];
+static uint32_t history_id;
+#define HISTORY_SLOT(id) history[(id) % (DSTAR_HISTORY + 1u)]
+#define LIVE_DEBUG HISTORY_SLOT(LOAD(history_id))
+
+// Count blocks with at least 64 counts of AC swing. A single key-up spike
+// or a fixed DC offset cannot make a silent over look active throughout.
+static bool audio_swing(const int16_t *samples)
+{
+	int lo = samples[0], hi = lo;
+	for (unsigned i = 1; i < AUDIO_BLOCK_SAMPLES; i++) {
+		if (samples[i] < lo)
+			lo = samples[i];
+		if (samples[i] > hi)
+			hi = samples[i];
+		if (hi - lo >= 64)
+			return true;
+	}
+	return false;
+}
+
+uint32_t radio_dstar_history_id(void)
+{
+	return LOAD(history_id);
+}
+
+bool radio_dstar_history_read(uint32_t newest, unsigned age, radio_dstar_tx_debug_t *out)
+{
+	if (age >= DSTAR_HISTORY || age >= newest || newest != LOAD(history_id))
+		return false;
+	*out = HISTORY_SLOT(newest - age);
+	return newest == LOAD(history_id);
+}
+
+void radio_dstar_tx_debug(radio_dstar_tx_debug_t *out)
+{
+	*out = LIVE_DEBUG;
+}
+
+static void tx_debug_mic(const int16_t *mic)
+{
+	uint16_t peak = LIVE_DEBUG.mic_peak;
+	for (unsigned i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
+		int32_t v = mic[i] < 0 ? -(int32_t)mic[i] : mic[i];
+		if (v > peak)
+			peak = (uint16_t)(v > 32767 ? 32767 : v);
+	}
+	LIVE_DEBUG.mic_peak = peak;
+	if (audio_swing(mic))
+		LIVE_DEBUG.mic_active++;
+}
+
 // KE0TSE radioworks: the mode's microphone gain, as P25's (radio/mic_gain.c: radio_dstar_set_mic_gain_db), Q8
 static uint16_t mic_gain_q8 = 256u;
 
@@ -307,8 +368,13 @@ static void codec_block(void *arg)
 		r->lead = (audio->speaker_lead_ms + AUDIO_BLOCK_MS - 1u) / AUDIO_BLOCK_MS;
 	}
 	uint8_t raw[DSTAR_AMBE_BITS], frame[DSTAR_VOICE_BYTES];
-	if (sending && LOAD(r->tx_slow))
+	if (CONFIG_DEBUGLINK && sending)
+		LIVE_DEBUG.blocks++;
+	if (sending && LOAD(r->tx_slow)) {
+		if (CONFIG_DEBUGLINK)
+			LIVE_DEBUG.slow++;
 		return;
+	}
 	if (!sending && r->rx_recovering && r->codec_debt_us) {
 		// Drop expired RX blocks while catching up, then retry during this call.
 		get(&r->rx, gen, frame);
@@ -317,11 +383,17 @@ static void codec_block(void *arg)
 	}
 	uint32_t now = board.air->now_us();
 	if (sending) {
-		if (!b->mic)
+		if (!b->mic) {
+			if (CONFIG_DEBUGLINK)
+				LIVE_DEBUG.mic_null++;
 			return;
+		}
+		if (CONFIG_DEBUGLINK)
+			tx_debug_mic(b->mic);
 		encode_mic(r, b->mic, b->spk, raw);
 		dstar_ambe_wire_encode(raw, frame);
-		put(&r->tx, gen, frame);
+		if (put(&r->tx, gen, frame) && CONFIG_DEBUGLINK)
+			LIVE_DEBUG.encoded++;
 	} else {
 		bool ended = LOAD(r->ended) == gen;
 		if (ended && LOAD(r->rx.head) == LOAD(r->rx.tail))
@@ -338,8 +410,16 @@ static void codec_block(void *arg)
 			return;
 		}
 		bool received = get(&r->rx, gen, frame);
-		if (received || LOAD(r->ended) != gen)
-			dstar_ambe_decode(&r->codec, received && dstar_ambe_wire_decode(frame, raw) ? raw : NULL, b->spk);
+		if (received || LOAD(r->ended) != gen) {
+			bool good = received && dstar_ambe_wire_decode(frame, raw);
+			if (CONFIG_DEBUGLINK) {
+				if (good)
+					LIVE_DEBUG.rx_good++;
+				else
+					LIVE_DEBUG.rx_bad++;
+			}
+			dstar_ambe_decode(&r->codec, good ? raw : NULL, b->spk);
+		}
 	}
 	// An interrupt or a costly frame can run late once. Cut only when the codec falls
 	// two blocks behind the 20 ms stream, counting time it recovers on faster blocks.
@@ -375,6 +455,8 @@ static void pcm(const int16_t *mic, int16_t *spk, void *ctx)
 	codec_block(&b);
 #endif
 	voice_audio_rx(spk, AUDIO_BLOCK_SAMPLES);	// W2WFP: the speaker's EQ style and level
+	if (CONFIG_DEBUGLINK && !LOAD(r->keyed) && audio_swing(spk))
+		LIVE_DEBUG.spk_active++;
 #if CONFIG_BEEP
 	beep_mix(spk);
 #endif
@@ -477,10 +559,41 @@ bool radio_dstar_set_tx_route(const channel_t *channel, uint16_t number)
 	return radio && dstar_channel_route(number, channel, &radio->header);
 }
 
+// A lost end marker normally times out as the framer consumes noise. If the
+// provider stops sending chunks entirely, its bit counter cannot advance.
+// Also bound the final speaker drain if the hardware never reports quiet.
+static bool rx_stalled(dstar_radio_t *r)
+{
+	if (air_session_tx_state(&r->engine.session) != AIR_TX_IDLE || LOAD(r->keyed)) {
+		r->rx_watching = false;
+		return false;
+	}
+	uint8_t call = LOAD(r->call), head = LOAD(r->rx.head), tail = LOAD(r->rx.tail);
+	if (call == LOAD(r->ended) && head == tail && !r->streaming) {
+		r->rx_watching = false;
+		return false;
+	}
+	uint32_t now = board.air->now_us();
+	if (!r->rx_watching || call != r->rx_call || head != r->rx_head || tail != r->rx_tail) {
+		r->rx_watching = true;
+		r->rx_progress_us = now;
+		r->rx_call = call;
+		r->rx_head = head;
+		r->rx_tail = tail;
+		return false;
+	}
+	return now - r->rx_progress_us >= RX_STALL_US;
+}
+
 bool radio_dstar_poll(radio_dstar_view_t *view)
 {
 	radio_dstar_view_t v = {0};
 	dstar_radio_t *r = radio;
+	if (r && rx_stalled(r)) {
+		// Close the provider before clearing parser state shared with its task.
+		radio_dstar_begin();
+		r = radio;
+	}
 	if (r && air_session_tx_state(&r->engine.session) == AIR_TX_IDLE) {
 		v.rx = LOAD(r->call) != LOAD(r->ended);
 		bool queued = LOAD(r->rx.head) != LOAD(r->rx.tail);
@@ -593,6 +706,12 @@ static bool tx_prepare(void)
 			r->header.suffix[i] = c;
 	}
 	pause(r);
+	if (CONFIG_DEBUGLINK) {
+		volatile radio_dstar_tx_debug_t *next = &HISTORY_SLOT(LOAD(history_id) + 1u);
+		*next = (radio_dstar_tx_debug_t){ 0 };
+		r->engine.voice_frames = &next->voice_frames;
+		r->engine.silence_frames = &next->silence_frames;
+	}
 	STORE(r->rx.tail, LOAD(r->rx.head));
 	STORE(r->tx_gen, (uint8_t)(LOAD(r->tx_gen) + 1u));
 #if !CONFIG_DSTAR_TX_GMSK
@@ -608,6 +727,11 @@ static bool tx_go(void)
 	dstar_radio_t *r = radio;
 	if (!r || !air_session_tx_go(&r->engine.session))
 		return false;
+	if (CONFIG_DEBUGLINK) {
+		uint32_t next = LOAD(history_id) + 1u;
+		HISTORY_SLOT(next).start_ms = hal_millis();
+		STORE(history_id, next);
+	}
 	STORE(r->keyed, true);
 	r->streaming = audio->start(pcm, r);
 	if (!r->streaming) {
@@ -617,10 +741,17 @@ static bool tx_go(void)
 	return r->streaming;
 }
 
+static void debug_end_tx(void)
+{
+	if (CONFIG_DEBUGLINK && LOAD(radio->keyed) && !LIVE_DEBUG.duration_ms)
+		LIVE_DEBUG.duration_ms = hal_millis() - LIVE_DEBUG.start_ms;
+}
+
 static void tx_stop(void)
 {
 	if (!radio)
 		return;
+	debug_end_tx();
 	pause(radio);
 	dstar_engine_stop(&radio->engine);
 }
@@ -628,6 +759,7 @@ static void tx_stop(void)
 static void tx_abort(void)
 {
 	if (radio) {
+		debug_end_tx();
 		pause(radio);
 		air_session_tx_abort(&radio->engine.session);
 	}

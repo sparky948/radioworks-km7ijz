@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 lyra XE1POC
+#include "config.h"
 #include "dv_engine.h"
 
 #include <string.h>
@@ -84,6 +85,11 @@ static void fill(void *ctx)
 				dstar_slow_tx(e->slow_header, &e->tx_data, e->seq, e->data_cycle, slow);
 				if (!have_voice)
 					memcpy(voice, dstar_silence, sizeof(voice));
+				if (CONFIG_DEBUGLINK) {
+					volatile uint32_t *count = have_voice ? e->voice_frames : e->silence_frames;
+					if (count)
+						(*count)++;
+				}
 				dstar_frame_encode(frame, voice, slow, e->seq);
 				if (++e->seq == DSTAR_SUPERFRAME_FRAMES) {
 				e->seq = 0;

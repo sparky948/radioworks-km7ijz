@@ -298,6 +298,14 @@ static __attribute__((noinline)) int32_t setting_get_flash(uint8_t id)
 #endif
 	case UI_SET_HOTSPOT_AUTO:
 		return SETTINGS_FIELD(hotspot_allowed) != 0;
+	case UI_SET_MIC_GAIN_DSTAR:
+	case UI_SET_MIC_GAIN_YSF: {
+		uint8_t saved = id == UI_SET_MIC_GAIN_DSTAR ? SETTINGS_FIELD(mic_gain_dstar) : SETTINGS_FIELD(mic_gain_ysf);
+		if (saved >= 1 && saved <= 11)
+			return saved - 1;
+		uint8_t base = SETTINGS_FIELD(mic_gain);
+		return base <= 10 ? base : 5;
+	}
 	case UI_SET_MIC_GAIN: {
 		uint8_t mic_gain = SETTINGS_FIELD(mic_gain);
 		return mic_gain <= 10 ? mic_gain : 5;
@@ -702,7 +710,9 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
 	case UI_SET_MIC_GAIN_FM:
 	case UI_SET_MIC_GAIN_DMR:
 	case UI_SET_MIC_GAIN_NXDN:
-	case UI_SET_MIC_GAIN_P25: {
+	case UI_SET_MIC_GAIN_P25:
+	case UI_SET_MIC_GAIN_DSTAR:
+	case UI_SET_MIC_GAIN_YSF: {
 		// W2WFP (w2wfp.md 36.4): this mode's own step, 0-10, kept beside the radio's
 		const uint8_t step = (uint8_t)clamp16(value, 0, 10);
 		st = settings_begin();
@@ -712,6 +722,10 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
 			st->mic_gain_dmr = step;
 		} else if (id == UI_SET_MIC_GAIN_NXDN) {
 			st->mic_gain_nxdn = step;
+		} else if (id == UI_SET_MIC_GAIN_DSTAR) {
+			st->mic_gain_dstar = step + 1u;
+		} else if (id == UI_SET_MIC_GAIN_YSF) {
+			st->mic_gain_ysf = step + 1u;
 		} else {
 			st->mic_gain_p25 = step;
 		}

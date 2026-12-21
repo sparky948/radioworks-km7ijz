@@ -625,9 +625,21 @@ void ui_svc_apply(uint8_t id, int32_t value)
 		return;
 	case UI_SET_MIC_GAIN:		// the board's gain (FM and DMR) or DMR's sample scaling (radio/mic_gain.h)
 		apply_mic_gain(value, ui_svc_setting_get(UI_SET_MIC_AGC) != 0);
+		// Unset modes follow the general control immediately. Explicit values survive its changes.
+#if CONFIG_DSTAR
+		radio_set_mic_gain_for(MIC_GAIN_MODE_DSTAR, (uint8_t)ui_svc_setting_get(UI_SET_MIC_GAIN_DSTAR));
+#endif
+#if CONFIG_YSF
+		radio_set_mic_gain_for(MIC_GAIN_MODE_YSF, (uint8_t)ui_svc_setting_get(UI_SET_MIC_GAIN_YSF));
+#endif
 		return;
 	// W2WFP (w2wfp.md 36.4): a mode's own Mic gain (FM, DMR, NXDN, P25). With the vocoder's AGC on, DMR's and NXDN's are
 	// the board's level as the radio's own is (the AGC sets the level)
+	case UI_SET_MIC_GAIN_DSTAR:
+	case UI_SET_MIC_GAIN_YSF:
+		radio_set_mic_gain_for(id == UI_SET_MIC_GAIN_DSTAR ? MIC_GAIN_MODE_DSTAR : MIC_GAIN_MODE_YSF,
+				       (uint8_t)(v16 > MIC_GAIN_STEPS ? MIC_GAIN_STEPS : v16));
+		return;
 	case UI_SET_MIC_GAIN_FM:
 	case UI_SET_MIC_GAIN_DMR:
 	case UI_SET_MIC_GAIN_NXDN:

@@ -805,6 +805,11 @@ void debuglink_view_section(uint8_t section, const radio_view_t *v, dl_text_t *t
 		cpkv_section(t);
 #endif
 		break;
+	case DL_VIEW_DSTAR_HISTORY:
+#if CONFIG_DSTAR
+		debuglink_view_dstar_history(t);
+#endif
+		break;
 	case DL_VIEW_AUDIO:
 		debuglink_view_audio(t);
 		break;

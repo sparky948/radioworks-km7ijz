@@ -1360,6 +1360,10 @@ static void chans_select(uint16_t i, bool hold)
 		return;
 	}
 	uint16_t zi = (uint16_t)(raw - CH_VFO);
+#if CONFIG_DUAL_WATCH
+	if (ui_dual_zone_pick(zi))	// dual watch: the selected channel goes there, past the other one
+		return;
+#endif
 	if (v->vfo)
 		radio_req_vfo(false);
 	radio_req_zone(zi);
@@ -7469,7 +7473,7 @@ static const set_item_t s_audio[] = {
 	NUMBER(TRN(SET_LABEL_MIC_GAIN, "Mic gain"), "microphone fine level", UI_SET_MIC_GAIN, 0, 10, 1, NULL),
 	TOGGLE(TRN(SET_LABEL_MIC_AGC, "Mic AGC"), "automatic gain level", UI_SET_MIC_AGC),
 	// W2WFP (w2wfp.md 36.4): one gain a mode, for the systems that hear one mode too quietly (a P25 system, say) without
-	// the other three changing with it. Never set, a mode sends the radio's Mic gain above
+	// the others changing with it. Never set, a mode sends the radio's Mic gain above
 	NUMBER(TRN(SET_LABEL_MIC_GAIN_FM, "Mic gain FM"), "microphone fine level analog", UI_SET_MIC_GAIN_FM, 0, 10, 1,
 	       NULL),
 	NUMBER(TRN(SET_LABEL_MIC_GAIN_DMR, "Mic gain DMR"), "microphone fine level digital", UI_SET_MIC_GAIN_DMR, 0, 10, 1,
@@ -7478,6 +7482,14 @@ static const set_item_t s_audio[] = {
 	       NULL),
 	NUMBER(TRN(SET_LABEL_MIC_GAIN_P25, "Mic gain P25"), "microphone fine level digital", UI_SET_MIC_GAIN_P25, 0, 10, 1,
 	       NULL),
+#if CONFIG_DSTAR
+	NUMBER(TRN(SET_LABEL_MIC_GAIN_DSTAR, "Mic gain D-STAR"), "microphone fine level digital", UI_SET_MIC_GAIN_DSTAR, 0, 10, 1,
+	       NULL),
+#endif
+#if CONFIG_YSF
+	NUMBER(TRN(SET_LABEL_MIC_GAIN_YSF, "Mic gain YSF"), "microphone fine level digital", UI_SET_MIC_GAIN_YSF, 0, 10, 1,
+	       NULL),
+#endif
 	TOGGLE(TRN(SET_LABEL_MIC_NOISE_REDUCTION, "Mic noise reduction"), "noise suppression background",
 		UI_SET_NOISE_REDUCTION),
 #if CONFIG_W2_AUDIO

@@ -570,8 +570,8 @@ typedef struct {
 	uint8_t scan_resume;	// W2WFP: a scan PTT paused will resume (w2wfp.md 19): the UI shows it as still scanning
 	uint8_t talk_confirm;	// W2WFP (w2wfp.md 24): counts talk confirmations (the repeater released our call); wraps
 	bool rx2;		// dual watch hears both channels at once: the second receiver has the one not selected
-	uint8_t dual_busy;	// dual watch on one receiver: bit i, channel i had a signal when the receiver last looked
-				// at it during the wait after a call on the other (shown, not played)
+	uint8_t dual_busy;	// dual watch on one receiver: bit i, channel i had a call (FM: a carrier) when the receiver last
+				// looked at it during the wait after a call on the other (shown, not played)
 	uint8_t dual_sel;	// dual watch: the selected channel as last asked for (0 A, 1 B); the UI follows a change
 				// it didn't ask for (the debug link)
 	uint8_t dual_stops;	// counts dual watch stops by radio_req_scan (stop, cancel, toggle): the UI keeps it off

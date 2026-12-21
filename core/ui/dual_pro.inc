@@ -216,6 +216,16 @@ static void pro_pair(int x, int y, int width, int h, const char *label, const ch
 	pro_text(f, x + offset, y, width - offset, h, value, 1, fg);
 }
 
+// The temporary volume overlay can be taller than the Modern Pro status strip.
+static int pro_volume_height(const ui_state_t *s)
+{
+#if CONFIG_VOLUME_BAR
+	if (s->volbar >= 0)
+		return RFOUNDRY_VOLUME_B && s->volbar_b >= 0 ? gfx_height() - ui_volume_bars_y() : ui_layout.strip_h;
+#endif
+	return 0;
+}
+
 static void __attribute__((noinline)) pro_card(const radio_view_t *v, const ui_state_t *s, bool tx)
 {
 	const ui_dual_t *d = &s->dual;
@@ -225,6 +235,9 @@ static void __attribute__((noinline)) pro_card(const radio_view_t *v, const ui_s
 	bool big = h >= 280, mono = gfx_bpp() == 1;
 	int pad = big ? 12 : mono ? 1 : 5, x = pad + (big ? 11 : 4), width = w - 2 * x;
 	int height = big ? 218 : mono ? 62 : 106, y = (h - height) / 2;
+	int bars = pro_volume_height(s);
+	if (bars > y && bars + height <= h)
+		y = bars;
 	color_t accent = mono ? 1 : tx ? PRO_TX : d->live ? PRO_RX : PRO_BLUE;
 	color_t ink = mono ? 1 : PRO_TEXT, paper = mono ? 0 : PRO_BG;
 	pro_box(pad, y, w - 2 * pad, height, big ? 7 : 2, accent, mono ? 0 : PRO_PANEL);
@@ -342,7 +355,13 @@ static bool pro_home(const radio_view_t *v, const ui_state_t *s)
 	int ph = (h - top - (big ? 86 : 25) - 2 * gap) / 2;
 	if (ph < (big ? 90 : 28))
 		return false;
-	pro_strip(v, s, top - 1);
+	int bars = pro_volume_height(s);
+	if (!status && bars >= top) {
+		// Keep the pane fonts and use space from the history while the bars cover the strip.
+		top = bars + 1;
+	} else {
+		pro_strip(v, s, top - 1);
+	}
 	for (int i = 0; i < 2; i++)
 		pro_pane(s, i, top + i * (ph + gap), ph, show, tx && i == d->sel);
 	pro_history(s, top + 2 * (ph + gap), h - 1, show);

@@ -101,6 +101,23 @@ int main(void)
 	radio_set_mic_gain(MIC_GAIN_UNITY);
 	CHECK(p25_q8 == miclimit_db_q8(12) && p25_q8 == ambe_q8);
 
+	// Each PTT selects the correct PCM gain, including both YSF voice codecs.
+	radio.mic_pcm_db = 0;
+	radio_set_mic_gain_for(1, 4);
+	radio_set_mic_gain_for(3, 6);
+	radio_set_mic_gain_for(MIC_GAIN_MODE_DSTAR, 2);
+	radio_set_mic_gain_for(MIC_GAIN_MODE_YSF, 9);
+	radio_mic_gain_use(RADIO_MODE_DSTAR);
+	CHECK(radio_mic_pcm_db() == -6);
+	radio_mic_gain_use(RADIO_MODE_YSF);
+	CHECK(radio_mic_pcm_db() == 8 && ambe_q8 == miclimit_db_q8(8) && p25_q8 == ambe_q8);
+	radio_mic_gain_use(RADIO_MODE_DMR);
+	CHECK(radio_mic_pcm_db() == -2);
+	radio_mic_gain_use(RADIO_MODE_P25);
+	CHECK(radio_mic_pcm_db() == 2);
+	radio_mic_gain_use(RADIO_MODE_DSTAR);
+	CHECK(radio_mic_pcm_db() == -6);
+
 	if (failures) {
 		printf("micGainTest: %d failures\n", failures);
 		return 1;

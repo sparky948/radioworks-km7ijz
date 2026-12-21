@@ -222,14 +222,22 @@ static void decode(const uint8_t bits[VOCODER_BITS], int16_t pcm[VOCODER_FRAME_S
 
 // The slot is checked first, before the stub upload overwrites the codec RAM: profile() and the tag then keep
 // reporting the codec in flash (a flasher's VERSION after the stub entry)
-void hrc_vocoder_park(void)
+bool hrc_vocoder_park(void)
 {
 	(void)present();
+	// The D-STAR engine and its stack live here too. Claim the window
+	// atomically with respect to lend_window on the radio task.
+	taskENTER_CRITICAL();
+	if (window_lent) {
+		taskEXIT_CRITICAL();
+		return false;
+	}
 	parked = true;		// every later call returns at once (silence, zero bits)
-	hrc_barrier();
+	taskEXIT_CRITICAL();
 	while (busy) {
 		vTaskDelay(1);
 	}
+	return true;
 }
 
 // The id tools/rfoundry and the release manifests use: which stock file the slot was carved from, "<board>-<tag>" with
@@ -304,8 +312,14 @@ static void *lend(size_t *len)
 static void *lend_window(size_t *len)
 {
 	(void)present();
+	taskENTER_CRITICAL();
+	if (parked) {
+		taskEXIT_CRITICAL();
+		*len = 0;
+		return NULL;
+	}
 	window_lent = true;
-	hrc_barrier();
+	taskEXIT_CRITICAL();
 	while (busy) {
 		vTaskDelay(1);
 	}

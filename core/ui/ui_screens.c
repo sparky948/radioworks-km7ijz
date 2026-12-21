@@ -1552,7 +1552,8 @@ static uint8_t p25t_state(const radio_view_t *v, sbuf_t *b)
 	// on the control channel, a system that can't transmit (blocked, or set to listen only) says "RX only", as a
 	// conventional RX-only channel does; a call still reads "Following TG n"
 	bool txs = (v->p25.flags & RADIO_P25_TRUNK_TX) != 0 && v->p25.treg != P25_REG_BLOCKED;
-	if (v->p25.trunk == RADIO_P25_TRUNK_HUNT) {
+	if (v->p25.trunk == RADIO_P25_TRUNK_HUNT ||
+	    (v->p25.trunk == RADIO_P25_TRUNK_CONTROL && txs && !v->p25.tsys_ok)) {
 		sb_str(b, TR(HOME_STATE_P25T_HUNT, "Finding system"));
 		lvl = 2;
 	} else if (v->p25.trunk == RADIO_P25_TRUNK_CONTROL && txs && v->p25.treq == P25_REQ_WAIT) {

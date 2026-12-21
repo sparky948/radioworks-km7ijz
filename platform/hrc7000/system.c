@@ -151,7 +151,10 @@ static bool reboot(uint8_t mode)
 static uint8_t *stub_region(uint32_t *size)
 {
 #if CONFIG_DMR
-	hrc_vocoder_park();
+	if (!hrc_vocoder_park()) {
+		*size = 0;
+		return NULL;	// no RAM offer: the flasher can restart into the boot ROM
+	}
 #endif
 	*size = HRC_STUB_SIZE;
 	return (uint8_t *)(uintptr_t)HRC_STUB_BASE;
